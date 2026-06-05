@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The Service Edit — Lead Studio</title>
+<style>
+  html,body{margin:0;padding:0;background:#faf8f4;}
+  #root{min-height:100vh;}
+</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@supabase/supabase-js@2"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useMemo, useRef } = React;
+
+/* ================================================================== *
+ *  SUPABASE SETUP                                                     *
+ *  1. Create a project at supabase.com                                *
+ *  2. Run the SQL in schema.sql (Supabase > SQL Editor)               *
+ *  3. Project Settings > API: copy URL + anon (or publishable) key    *
+ *  4. Authentication > Users > Add user (tick "Auto confirm") and     *
+ *     turn OFF public sign-ups so only you can log in.                *
+ *  Leave these blank to keep running on this browser only.            *
+ * ================================================================== */
+const SUPABASE_URL = "https://kekldwtlqmhxjjguaeec.supabase.co";
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtla2xkd3RscW1oeGpqZ3VhZWVjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA2MTI5NDksImV4cCI6MjA5NjE4ODk0OX0.urIOHKEV3HbOGtH2S2ny-zaI3UBzdoZX-pwLJmMMlGo";
+
+const USE_SUPABASE = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+const sb = USE_SUPABASE ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+const CACHE_KEY = "tse_lead_studio_v1";
+
+function localCache() {
+  try { const r = localStorage.getItem(CACHE_KEY); if (r) return JSON.parse(r); } catch (e) {}
+  return [];
+}
+
+const Store = {
+  async load() {
+    if (USE_SUPABASE) {
+      const { data, error } = await sb
+        .from("leads").select("id,data,updated_at")
+        .order("updated_at", { ascending: false });
+      if (error) { console.error("Supabase load:", error.message); return localCache(); }
+      const leads = data.map((r) => r.data);
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(leads)); } catch (e) {}
+      return leads;
+    }
+    return localCache();
+  },
+  cache(next) { try { localStorage.setItem(CACHE_KEY, JSON.stringify(next)); } catch (e) {} },
+  async upsert(lead) {
+    if (!USE_SUPABASE) return;
+    const { error } = await sb.from("leads")
+      .upsert({ id: lead.id, data: lead, updated_at: new Date().toISOString() });
+    if (error) console.error("Supabase save:", error.message);
+  },
+  async upsertMany(leads) {
+    if (!USE_SUPABASE) return;
+    const rows = leads.map((l) => ({ id: l.id, data: l, updated_at: new Date().toISOString() }));
+    const { error } = await sb.from("leads").upsert(rows);
+    if (error) console.error("Supabase bulk save:", error.message);
+  },
+  async remove(id) {
+    if (!USE_SUPABASE) return;
+    const { error } = await sb.from("leads").delete().eq("id", id);
+    if (error) console.error("Supabase delete:", error.message);
+  },
+};
+
+
+/* ------------------------------------------------------------------ */
+/*  The Service Edit — Lead Studio                                     */
+/*  A custom lead + mockup tracker for website build sales            */
+/* ------------------------------------------------------------------ */
+
+const STORAGE_KEY = "tse_lead_studio_v1";
+
+/* ---------- option sets ---------- */
+const STAGES = [
+  { id: "researching", label: "Researching" },
+  { id: "mockup_planned", label: "Mockup planned" },
+  { id: "mockup_created", label: "Mockup created" },
+  { id: "email_sent", label: "Email sent" },
+  { id: "replied", label: "Replied" },
+  { id: "proposal_sent", label: "Proposal sent" },
+  { id: "won", label: "Won" },
+  { id: "lost", label: "Lost" },
+];
+const STAGE_LABEL = Object.fromEntries(STAGES.map((s) => [s.id, s.label]));
+
+const PRIORITIES = [
+  { id: "hot", label: "Hot" },
+  { id: "warm", label: "Warm" },
+  { id: "cold", label: "Cold" },
+];
+
+const WEBSITE_STATUS = [
+  { id: "no_website", label: "No website" },
+  { id: "poor_website", label: "Poor website" },
+  { id: "existing_website", label: "Existing website" },
+  { id: "unknown", label: "Unknown" },
+];
+const WEBSITE_LABEL = Object.fromEntries(WEBSITE_STATUS.map((s) => [s.id, s.label]));
+
+const SOURCES = [
+  { id: "instagram", label: "Instagram" },
+  { id: "facebook", label: "Facebook" },
+  { id: "google", label: "Google" },
+  { id: "referral", label: "Referral" },
+  { id: "existing_contact", label: "Existing contact" },
+  { id: "other", label: "Other" },
+];
+const SOURCE_LABEL = Object.fromEntries(SOURCES.map((s) => [s.id, s.label]));
+
+const INDUSTRIES = [
+  "Carpentry",
+  "Building",
+  "Plumbing",
+  "Cabinet making",
+  "Cafe",
+  "Butcher",
+  "Beauty clinic",
+  "Electrical",
+  "Landscaping",
+  "Other",
+];
+
+/* ---------- date helpers ---------- */
+const iso = (d) => d.toISOString().slice(0, 10);
+const today = new Date();
+today.setHours(0, 0, 0, 0);
+const addDays = (n) => {
+  const d = new Date(today);
+  d.setDate(d.getDate() + n);
+  return iso(d);
+};
+
+function daysUntil(dateStr) {
+  if (!dateStr) return null;
+  const d = new Date(dateStr + "T00:00:00");
+  return Math.round((d - today) / 86400000);
+}
+
+function followUpState(lead) {
+  if (lead.stage === "won" || lead.stage === "lost") return { key: "none", label: "Closed" };
+  const n = daysUntil(lead.nextFollowUp);
+  if (n === null) return { key: "unset", label: "No follow-up set" };
+  if (n < 0) return { key: "overdue", label: `Overdue ${Math.abs(n)}d` };
+  if (n === 0) return { key: "today", label: "Due today" };
+  if (n <= 3) return { key: "soon", label: `Soon · ${n}d` };
+  return { key: "later", label: niceDate(lead.nextFollowUp) };
+}
+
+function niceDate(dateStr) {
+  if (!dateStr) return "—";
+  const d = new Date(dateStr + "T00:00:00");
+  return d.toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+}
+
+const money = (n) =>
+  "$" + Number(n || 0).toLocaleString("en-AU", { maximumFractionDigits: 0 });
+
+/* ---------- export / import helpers ---------- */
+const stamp = () => new Date().toISOString().slice(0, 10);
+
+function downloadFile(name, text, type) {
+  const blob = new Blob([text], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function csvCell(v) {
+  const s = v == null ? "" : String(v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function exportCSV(leads) {
+  const cols = [
+    ["Email", (l) => l.email],
+    ["First Name", (l) => l.contact],
+    ["Business", (l) => l.business],
+    ["Phone", (l) => l.phone],
+    ["Industry", (l) => l.industry],
+    ["Location", (l) => l.location],
+    ["Website Status", (l) => WEBSITE_LABEL[l.websiteStatus] || l.websiteStatus],
+    ["Lead Source", (l) => SOURCE_LABEL[l.source] || l.source],
+    ["Priority", (l) => (PRIORITIES.find((p) => p.id === l.priority) || {}).label || l.priority],
+    ["Stage", (l) => STAGE_LABEL[l.stage] || l.stage],
+    ["Mockup Link", (l) => l.mockupLink],
+    ["Proposal Link", (l) => l.proposalLink],
+    ["Website Link", (l) => l.websiteLink],
+    ["Estimated Value", (l) => l.value],
+    ["Last Contacted", (l) => l.lastContacted],
+    ["Next Follow Up", (l) => l.nextFollowUp],
+    ["Outcome", (l) => l.outcome],
+    ["Notes", (l) => l.notes],
+  ];
+  const head = cols.map((c) => c[0]).join(",");
+  const rows = leads.map((l) => cols.map((c) => csvCell(c[1](l))).join(","));
+  downloadFile("tse-leads-" + stamp() + ".csv", [head, ...rows].join("\n"), "text/csv;charset=utf-8");
+}
+
+function exportJSON(leads) {
+  downloadFile("tse-leads-backup-" + stamp() + ".json", JSON.stringify(leads, null, 2), "application/json");
+}
+
+/* ---------- starts empty: add your own leads ---------- */
+function seedLeads() {
+  return [];
+}
+
+/* ---------- styles (editorial design system) ---------- */
+const CSS = `
+.tse-app *{box-sizing:border-box;}
+.tse-app{
+  --paper:#faf8f4; --paper-2:#f4f0e8; --card:#fffdf9;
+  --ink:#1d1b17; --ink-soft:#6f6a60; --ink-faint:#9b958a;
+  --line:#e6dfd2; --line-strong:#d8cfbe;
+  --accent:#7a1422; --accent-soft:#f4e6e8; --accent-deep:#5a0e1a;
+  --clay:#b15c3c; --clay-soft:#f6e7df;
+  --gold:#a4823a; --gold-soft:#f3eada;
+  --slate:#6d7a82; --slate-soft:#e9eef0;
+  --won:#4a6b4a; --won-soft:#e6efe6;
+  --lost:#9a9389; --lost-soft:#efece6;
+  font-family:Arial,Helvetica,-apple-system,sans-serif;
+  color:var(--ink); background:var(--paper);
+  min-height:100vh; -webkit-font-smoothing:antialiased;
+}
+.tse-serif{font-family:Arial,Helvetica,-apple-system,sans-serif;}
+.tse-app button{font-family:inherit;cursor:pointer;}
+.tse-app input,.tse-app select,.tse-app textarea{font-family:inherit;}
+
+/* shell */
+.tse-shell{max-width:1280px;margin:0 auto;padding:0 22px 80px;}
+.tse-top{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;
+  padding:30px 0 24px;flex-wrap:wrap;}
+.tse-brand-eyebrow{font-size:11px;letter-spacing:.32em;text-transform:uppercase;
+  color:var(--accent-deep);font-weight:500;margin-bottom:6px;}
+.tse-brand-title{font-size:34px;line-height:1;font-weight:500;letter-spacing:-.01em;}
+.tse-brand-sub{color:var(--ink-soft);font-size:14px;margin-top:8px;max-width:440px;line-height:1.5;}
+.tse-add-btn{background:var(--ink);color:var(--paper);border:none;border-radius:999px;
+  padding:13px 22px;font-size:14px;font-weight:500;display:inline-flex;align-items:center;
+  gap:8px;transition:.18s;letter-spacing:.01em;}
+.tse-add-btn:hover{background:var(--accent-deep);transform:translateY(-1px);}
+
+/* stats */
+.tse-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:26px;}
+@media(max-width:880px){.tse-stats{grid-template-columns:repeat(2,1fr);}}
+@media(max-width:520px){.tse-stats{grid-template-columns:repeat(2,1fr);}}
+.tse-stat{background:var(--card);border:1px solid var(--line);border-radius:16px;
+  padding:18px 18px 16px;position:relative;overflow:hidden;transition:.18s;}
+.tse-stat:hover{border-color:var(--line-strong);}
+.tse-stat-label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--ink-faint);font-weight:500;}
+.tse-stat-num{font-size:32px;line-height:1;margin-top:12px;font-weight:500;letter-spacing:-.02em;}
+.tse-stat-foot{font-size:12px;color:var(--ink-soft);margin-top:7px;}
+.tse-stat.accent{background:var(--accent-deep);border-color:var(--accent-deep);}
+.tse-stat.accent .tse-stat-label{color:rgba(255,255,255,.6);}
+.tse-stat.accent .tse-stat-num,.tse-stat.accent .tse-stat-foot{color:#fbf9f3;}
+.tse-stat-dot{position:absolute;top:18px;right:18px;width:8px;height:8px;border-radius:50%;}
+
+/* data / backup bar */
+.tse-databar{display:flex;align-items:center;justify-content:space-between;gap:12px;
+  margin-bottom:14px;flex-wrap:wrap;}
+.tse-databar-label{font-size:12.5px;color:var(--ink-faint);letter-spacing:.02em;}
+.tse-databar-actions{display:flex;gap:8px;flex-wrap:wrap;}
+.tse-mini{border:1px solid var(--line-strong);background:var(--card);border-radius:8px;
+  padding:7px 12px;font-size:12.5px;font-weight:500;color:var(--ink-soft);transition:.13s;}
+.tse-mini:hover{border-color:var(--accent);color:var(--accent-deep);}
+.tse-mini:disabled{opacity:.45;cursor:not-allowed;}
+.tse-mini:disabled:hover{border-color:var(--line-strong);color:var(--ink-faint);}
+
+/* toolbar */
+.tse-toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;
+  background:var(--card);border:1px solid var(--line);border-radius:14px;
+  padding:12px 14px;margin-bottom:18px;}
+.tse-search{flex:1;min-width:200px;display:flex;align-items:center;gap:9px;
+  background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:9px 12px;}
+.tse-search input{border:none;background:none;outline:none;width:100%;font-size:14px;color:var(--ink);}
+.tse-search input::placeholder{color:var(--ink-faint);}
+.tse-select{position:relative;}
+.tse-select select{appearance:none;-webkit-appearance:none;background:var(--paper);
+  border:1px solid var(--line);border-radius:10px;padding:9px 32px 9px 12px;font-size:13px;
+  color:var(--ink);outline:none;cursor:pointer;transition:.15s;}
+.tse-select select:hover{border-color:var(--line-strong);}
+.tse-select::after{content:'';position:absolute;right:12px;top:50%;width:6px;height:6px;
+  border-right:1.5px solid var(--ink-soft);border-bottom:1.5px solid var(--ink-soft);
+  transform:translateY(-65%) rotate(45deg);pointer-events:none;}
+.tse-clear{background:none;border:none;color:var(--ink-soft);font-size:13px;
+  text-decoration:underline;text-underline-offset:3px;padding:6px;}
+.tse-clear:hover{color:var(--clay);}
+
+/* quick filter chips */
+.tse-chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px;}
+.tse-chip{border:1px solid var(--line);background:var(--card);border-radius:999px;
+  padding:7px 15px;font-size:13px;color:var(--ink-soft);transition:.15s;font-weight:400;}
+.tse-chip:hover{border-color:var(--accent);color:var(--ink);}
+.tse-chip.on{background:var(--ink);color:var(--paper);border-color:var(--ink);}
+.tse-chip .ct{opacity:.6;margin-left:6px;font-size:12px;}
+
+/* table */
+.tse-table-wrap{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden;}
+.tse-thead{display:grid;grid-template-columns:2.4fr 1.3fr .9fr 1.4fr 1.3fr 1fr .9fr;
+  gap:14px;padding:14px 22px;border-bottom:1px solid var(--line);
+  font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint);font-weight:500;}
+.tse-row{display:grid;grid-template-columns:2.4fr 1.3fr .9fr 1.4fr 1.3fr 1fr .9fr;
+  gap:14px;padding:16px 22px;border-bottom:1px solid var(--line);align-items:center;
+  transition:.13s;cursor:pointer;}
+.tse-row:last-child{border-bottom:none;}
+.tse-row:hover{background:var(--paper-2);}
+.tse-biz{font-size:15px;font-weight:500;letter-spacing:-.01em;}
+.tse-biz-sub{font-size:12.5px;color:var(--ink-soft);margin-top:3px;}
+.tse-cell-sub{font-size:12px;color:var(--ink-faint);margin-top:2px;}
+.tse-cell-main{font-size:13.5px;color:var(--ink);}
+.tse-val{font-size:15px;font-weight:600;letter-spacing:-.01em;}
+
+@media(max-width:900px){
+  .tse-thead{display:none;}
+  .tse-row{grid-template-columns:1fr;gap:10px;padding:16px 18px;}
+  .tse-row > div{display:flex;justify-content:space-between;align-items:center;gap:12px;}
+  .tse-row .tse-rc-biz{flex-direction:column;align-items:flex-start;}
+  .tse-mlabel{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-faint);}
+}
+@media(min-width:901px){.tse-mlabel{display:none;}}
+
+/* badges */
+.tse-badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;
+  padding:4px 11px;font-size:12px;font-weight:500;white-space:nowrap;border:1px solid transparent;}
+.tse-dot{width:7px;height:7px;border-radius:50%;}
+.b-hot{background:var(--clay-soft);color:#8a3f23;}
+.b-warm{background:var(--gold-soft);color:#7a5e1f;}
+.b-cold{background:var(--slate-soft);color:#4a565d;}
+.dot-hot{background:var(--clay);}.dot-warm{background:var(--gold);}.dot-cold{background:var(--slate);}
+
+/* stage pill / select */
+.tse-stage{appearance:none;-webkit-appearance:none;border:1px solid var(--line-strong);
+  background:var(--paper);border-radius:999px;padding:5px 26px 5px 12px;font-size:12.5px;
+  font-weight:500;color:var(--ink);outline:none;cursor:pointer;position:relative;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 8 8'%3E%3Cpath d='M1 2.5L4 5.5L7 2.5' stroke='%236f6a60' stroke-width='1.2' fill='none'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 10px center;}
+.tse-stage.s-won{background:var(--won-soft);color:#2f4a2f;border-color:#bcd1bc;}
+.tse-stage.s-lost{background:var(--lost-soft);color:#6b655b;border-color:var(--line-strong);}
+.tse-stage.s-proposal_sent,.tse-stage.s-replied{background:var(--accent-soft);border-color:#e6c9ce;color:var(--accent-deep);}
+
+/* follow-up */
+.fu{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:500;
+  border-radius:8px;padding:4px 9px;}
+.fu-overdue{background:var(--clay-soft);color:#8a3f23;}
+.fu-today{background:#fbf1d8;color:#7a5e1f;}
+.fu-soon{background:var(--accent-soft);color:var(--accent-deep);}
+.fu-later{color:var(--ink-soft);}
+.fu-unset{color:var(--ink-faint);}
+.fu-none{color:var(--ink-faint);}
+
+/* link buttons */
+.tse-links{display:flex;gap:6px;flex-wrap:wrap;}
+.tse-link{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line-strong);
+  background:var(--paper);border-radius:8px;padding:5px 10px;font-size:12px;font-weight:500;
+  color:var(--ink);text-decoration:none;transition:.13s;white-space:nowrap;}
+.tse-link:hover{background:var(--accent);color:#fff;border-color:var(--accent);}
+.tse-link.empty{color:var(--ink-faint);border-style:dashed;cursor:default;}
+.tse-link.empty:hover{background:var(--paper);color:var(--ink-faint);border-color:var(--line-strong);}
+
+/* empty state */
+.tse-empty{text-align:center;padding:60px 20px;color:var(--ink-soft);}
+.tse-empty .tse-serif{font-size:22px;color:var(--ink);margin-bottom:6px;}
+
+/* overlay + panels */
+.tse-overlay{position:fixed;inset:0;background:rgba(29,27,23,.42);backdrop-filter:blur(3px);
+  z-index:50;display:flex;justify-content:flex-end;animation:fade .2s ease;}
+.tse-overlay.center{align-items:flex-start;justify-content:center;padding:40px 18px;overflow-y:auto;}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes slide{from{transform:translateX(40px);opacity:.5}to{transform:translateX(0);opacity:1}}
+@keyframes pop{from{transform:translateY(14px);opacity:0}to{transform:translateY(0);opacity:1}}
+.tse-panel{width:min(560px,100%);height:100%;background:var(--paper);overflow-y:auto;
+  animation:slide .25s ease;border-left:1px solid var(--line);}
+.tse-modal{width:min(720px,100%);background:var(--paper);border-radius:20px;
+  animation:pop .24s ease;border:1px solid var(--line);margin:auto;}
+
+.tse-phead{position:sticky;top:0;background:var(--paper);border-bottom:1px solid var(--line);
+  padding:22px 28px 18px;display:flex;justify-content:space-between;align-items:flex-start;gap:16px;z-index:2;}
+.tse-x{background:var(--paper-2);border:1px solid var(--line);border-radius:50%;width:34px;height:34px;
+  display:flex;align-items:center;justify-content:center;font-size:17px;color:var(--ink-soft);flex-shrink:0;transition:.15s;}
+.tse-x:hover{background:var(--clay-soft);color:var(--clay);}
+.tse-pbody{padding:8px 28px 36px;}
+
+.tse-section{margin-top:24px;}
+.tse-section-h{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--accent-deep);
+  font-weight:500;margin-bottom:12px;display:flex;align-items:center;gap:10px;}
+.tse-section-h::after{content:'';flex:1;height:1px;background:var(--line);}
+.tse-kv{display:grid;grid-template-columns:130px 1fr;gap:8px 16px;font-size:14px;}
+.tse-kv dt{color:var(--ink-soft);}
+.tse-kv dd{margin:0;color:var(--ink);}
+.tse-prose{font-size:14.5px;line-height:1.65;color:var(--ink);background:var(--card);
+  border:1px solid var(--line);border-radius:12px;padding:15px 17px;white-space:pre-wrap;}
+.tse-prose.muted{color:var(--ink-faint);font-style:italic;}
+
+.tse-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;}
+.tse-act{border:1px solid var(--line-strong);background:var(--card);border-radius:10px;
+  padding:10px 16px;font-size:13.5px;font-weight:500;color:var(--ink);transition:.15s;}
+.tse-act:hover{border-color:var(--ink);}
+.tse-act.win:hover{background:var(--won-soft);border-color:#8fb08f;color:#2f4a2f;}
+.tse-act.lose:hover{background:var(--lost-soft);}
+.tse-act.del{color:var(--clay);}
+.tse-act.del:hover{background:var(--clay-soft);border-color:var(--clay);}
+.tse-act.primary{background:var(--ink);color:var(--paper);border-color:var(--ink);}
+.tse-act.primary:hover{background:var(--accent-deep);}
+
+/* form */
+.tse-form{padding:8px 28px 32px;}
+.tse-fgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px 18px;}
+@media(max-width:560px){.tse-fgrid{grid-template-columns:1fr;}}
+.tse-field{display:flex;flex-direction:column;gap:6px;}
+.tse-field.full{grid-column:1 / -1;}
+.tse-field label{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-soft);font-weight:500;}
+.tse-field input,.tse-field select,.tse-field textarea{border:1px solid var(--line-strong);
+  background:var(--card);border-radius:10px;padding:11px 13px;font-size:14px;color:var(--ink);outline:none;transition:.15s;}
+.tse-field input:focus,.tse-field select:focus,.tse-field textarea:focus{border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-soft);}
+.tse-field textarea{resize:vertical;min-height:64px;line-height:1.5;}
+.tse-field select{appearance:none;-webkit-appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 8 8'%3E%3Cpath d='M1 2.5L4 5.5L7 2.5' stroke='%236f6a60' stroke-width='1.2' fill='none'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 13px center;}
+.tse-form-foot{display:flex;justify-content:space-between;gap:12px;margin-top:26px;
+  padding-top:20px;border-top:1px solid var(--line);align-items:center;flex-wrap:wrap;}
+
+.tse-foot-note{text-align:center;color:var(--ink-faint);font-size:12px;margin-top:34px;letter-spacing:.04em;}
+.tse-link-hint{font-size:11.5px;color:var(--ink-faint);}
+`;
+
+/* ------------------------------------------------------------------ */
+/*  Small presentational components                                    */
+/* ------------------------------------------------------------------ */
+
+function Stat({ label, value, foot, accent, dotClass }) {
+  return (
+    <div className={"tse-stat" + (accent ? " accent" : "")}>
+      <div className="tse-stat-label">{label}</div>
+      {dotClass && <span className={"tse-stat-dot " + dotClass} />}
+      <div className="tse-stat-num tse-serif">{value}</div>
+      {foot && <div className="tse-stat-foot">{foot}</div>}
+    </div>
+  );
+}
+
+function PriorityBadge({ p }) {
+  return (
+    <span className={"tse-badge b-" + p}>
+      <span className={"tse-dot dot-" + p} />
+      {PRIORITIES.find((x) => x.id === p)?.label}
+    </span>
+  );
+}
+
+function FollowUp({ lead }) {
+  const f = followUpState(lead);
+  return <span className={"fu fu-" + f.key}>{f.label}</span>;
+}
+
+function LinkBtn({ href, label }) {
+  if (!href) return <span className="tse-link empty">Not added yet</span>;
+  return (
+    <a className="tse-link" href={href} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
+      ↗ {label}
+    </a>
+  );
+}
+
+function StageSelect({ value, onChange, stop }) {
+  return (
+    <select
+      className={"tse-stage s-" + value}
+      value={value}
+      onClick={(e) => stop && e.stopPropagation()}
+      onChange={(e) => {
+        e.stopPropagation();
+        onChange(e.target.value);
+      }}
+    >
+      {STAGES.map((s) => (
+        <option key={s.id} value={s.id}>
+          {s.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Lead form                                                          */
+/* ------------------------------------------------------------------ */
+
+const blankLead = () => ({
+  id: "",
+  business: "",
+  contact: "",
+  industry: "Carpentry",
+  location: "",
+  email: "",
+  phone: "",
+  websiteStatus: "unknown",
+  source: "instagram",
+  priority: "warm",
+  stage: "researching",
+  mockupLink: "",
+  proposalLink: "",
+  websiteLink: "",
+  notes: "",
+  pitch: "",
+  whyGood: "",
+  lastContacted: "",
+  nextFollowUp: "",
+  value: "",
+  outcome: "",
+  archived: false,
+});
+
+function LeadForm({ initial, onSave, onClose }) {
+  const [f, setF] = useState(initial || blankLead());
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const editing = Boolean(initial && initial.id);
+
+  const submit = () => {
+    if (!f.business.trim()) {
+      alert("A business name is needed to save this lead.");
+      return;
+    }
+    onSave({ ...f, value: Number(f.value) || 0 });
+  };
+
+  return (
+    <div className="tse-overlay center" onClick={onClose}>
+      <div className="tse-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="tse-phead">
+          <div>
+            <div className="tse-brand-eyebrow">{editing ? "Edit lead" : "New lead"}</div>
+            <div className="tse-serif" style={{ fontSize: 24, fontWeight: 500 }}>
+              {editing ? f.business || "Untitled lead" : "Add a lead"}
+            </div>
+          </div>
+          <button className="tse-x" onClick={onClose}>×</button>
+        </div>
+
+        <div className="tse-form">
+          <div className="tse-fgrid">
+            <div className="tse-field">
+              <label>Business name</label>
+              <input value={f.business} onChange={set("business")} placeholder="King Carpentry WA" />
+            </div>
+            <div className="tse-field">
+              <label>Contact name</label>
+              <input value={f.contact} onChange={set("contact")} placeholder="Daniel King" />
+            </div>
+            <div className="tse-field">
+              <label>Industry</label>
+              <select value={f.industry} onChange={set("industry")}>
+                {INDUSTRIES.map((i) => <option key={i}>{i}</option>)}
+              </select>
+            </div>
+            <div className="tse-field">
+              <label>Location</label>
+              <input value={f.location} onChange={set("location")} placeholder="Bayswater, Perth" />
+            </div>
+            <div className="tse-field">
+              <label>Email</label>
+              <input value={f.email} onChange={set("email")} placeholder="dan@business.com.au" />
+            </div>
+            <div className="tse-field">
+              <label>Phone</label>
+              <input value={f.phone} onChange={set("phone")} placeholder="0412 000 000" />
+            </div>
+            <div className="tse-field">
+              <label>Website status</label>
+              <select value={f.websiteStatus} onChange={set("websiteStatus")}>
+                {WEBSITE_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+            </div>
+            <div className="tse-field">
+              <label>Lead source</label>
+              <select value={f.source} onChange={set("source")}>
+                {SOURCES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+            </div>
+            <div className="tse-field">
+              <label>Priority</label>
+              <select value={f.priority} onChange={set("priority")}>
+                {PRIORITIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+            </div>
+            <div className="tse-field">
+              <label>Stage</label>
+              <select value={f.stage} onChange={set("stage")}>
+                {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+            </div>
+            <div className="tse-field">
+              <label>Last contacted</label>
+              <input type="date" value={f.lastContacted} onChange={set("lastContacted")} />
+            </div>
+            <div className="tse-field">
+              <label>Next follow-up</label>
+              <input type="date" value={f.nextFollowUp} onChange={set("nextFollowUp")} />
+            </div>
+            <div className="tse-field">
+              <label>Estimated value (AUD)</label>
+              <input type="number" value={f.value} onChange={set("value")} placeholder="3500" />
+            </div>
+            <div className="tse-field">
+              <label>Outcome</label>
+              <input value={f.outcome} onChange={set("outcome")} placeholder="Won, lost, or a note" />
+            </div>
+
+            <div className="tse-field full">
+              <label>Mockup link</label>
+              <input value={f.mockupLink} onChange={set("mockupLink")} placeholder="Paste the live mockup URL" />
+              <span className="tse-link-hint">Shows as a “View Mockup” button on the lead.</span>
+            </div>
+            <div className="tse-field full">
+              <label>Proposal link</label>
+              <input value={f.proposalLink} onChange={set("proposalLink")} placeholder="Paste the proposal page URL" />
+            </div>
+            <div className="tse-field full">
+              <label>Live website link</label>
+              <input value={f.websiteLink} onChange={set("websiteLink")} placeholder="Paste their current site URL" />
+            </div>
+
+            <div className="tse-field full">
+              <label>Notes and research</label>
+              <textarea value={f.notes} onChange={set("notes")} placeholder="What you know, what they said, current setup..." />
+            </div>
+            <div className="tse-field full">
+              <label>Pitch angle</label>
+              <textarea value={f.pitch} onChange={set("pitch")} placeholder="How you will position the build..." />
+            </div>
+            <div className="tse-field full">
+              <label>Why they are a good prospect</label>
+              <textarea value={f.whyGood} onChange={set("whyGood")} placeholder="The opportunity in one or two lines..." />
+            </div>
+          </div>
+
+          <div className="tse-form-foot">
+            <button className="tse-clear" onClick={onClose}>Cancel</button>
+            <button className="tse-act primary" onClick={submit}>
+              {editing ? "Save changes" : "Add lead"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Detail panel                                                       */
+/* ------------------------------------------------------------------ */
+
+function DetailPanel({ lead, onClose, onEdit, onStage, onWin, onLose, onDelete }) {
+  const f = followUpState(lead);
+  return (
+    <div className="tse-overlay" onClick={onClose}>
+      <div className="tse-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="tse-phead">
+          <div>
+            <div className="tse-brand-eyebrow">{lead.industry} · {lead.location || "Location unknown"}</div>
+            <div className="tse-serif" style={{ fontSize: 27, fontWeight: 500, lineHeight: 1.05 }}>
+              {lead.business}
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap", alignItems: "center" }}>
+              <PriorityBadge p={lead.priority} />
+              <StageSelect value={lead.stage} onChange={onStage} />
+              <FollowUp lead={lead} />
+            </div>
+          </div>
+          <button className="tse-x" onClick={onClose}>×</button>
+        </div>
+
+        <div className="tse-pbody">
+          <div className="tse-section">
+            <div className="tse-section-h">Links</div>
+            <div className="tse-links">
+              <LinkBtn href={lead.mockupLink} label="View Mockup" />
+              <LinkBtn href={lead.proposalLink} label="View Proposal" />
+              <LinkBtn href={lead.websiteLink} label="View Site" />
+            </div>
+          </div>
+
+          <div className="tse-section">
+            <div className="tse-section-h">Business details</div>
+            <dl className="tse-kv">
+              <dt>Contact</dt><dd>{lead.contact || "—"}</dd>
+              <dt>Email</dt><dd>{lead.email ? <a href={"mailto:" + lead.email} style={{ color: "var(--accent-deep)" }}>{lead.email}</a> : "—"}</dd>
+              <dt>Phone</dt><dd>{lead.phone || "—"}</dd>
+              <dt>Industry</dt><dd>{lead.industry}</dd>
+              <dt>Location</dt><dd>{lead.location || "—"}</dd>
+              <dt>Website status</dt><dd>{WEBSITE_LABEL[lead.websiteStatus]}</dd>
+              <dt>Lead source</dt><dd>{SOURCE_LABEL[lead.source]}</dd>
+              <dt>Est. value</dt><dd className="tse-val">{money(lead.value)}</dd>
+            </dl>
+          </div>
+
+          <div className="tse-section">
+            <div className="tse-section-h">Pitch angle</div>
+            <div className={"tse-prose" + (lead.pitch ? "" : " muted")}>
+              {lead.pitch || "No pitch angle written yet."}
+            </div>
+          </div>
+
+          <div className="tse-section">
+            <div className="tse-section-h">Why they are a good prospect</div>
+            <div className={"tse-prose" + (lead.whyGood ? "" : " muted")}>
+              {lead.whyGood || "Not noted yet."}
+            </div>
+          </div>
+
+          <div className="tse-section">
+            <div className="tse-section-h">Notes and research</div>
+            <div className={"tse-prose" + (lead.notes ? "" : " muted")}>
+              {lead.notes || "No notes yet."}
+            </div>
+          </div>
+
+          <div className="tse-section">
+            <div className="tse-section-h">Contact history</div>
+            <dl className="tse-kv">
+              <dt>Last contacted</dt><dd>{lead.lastContacted ? niceDate(lead.lastContacted) : "Not yet contacted"}</dd>
+              <dt>Next follow-up</dt>
+              <dd><span className={"fu fu-" + f.key}>{f.label}</span></dd>
+              <dt>Outcome</dt><dd>{lead.outcome || "Open"}</dd>
+            </dl>
+          </div>
+
+          <div className="tse-section">
+            <div className="tse-section-h">Actions</div>
+            <div className="tse-actions">
+              <button className="tse-act" onClick={onEdit}>Edit lead</button>
+              {lead.stage !== "won" && <button className="tse-act win" onClick={onWin}>Mark won</button>}
+              {lead.stage !== "lost" && <button className="tse-act lose" onClick={onLose}>Mark lost</button>}
+              <button className="tse-act del" onClick={onDelete}>Archive</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Main app                                                           */
+/* ------------------------------------------------------------------ */
+
+function Pipeline({ onSignOut }) {
+  const [leads, setLeads] = useState(null);
+  const [ready, setReady] = useState(false);
+  const [openId, setOpenId] = useState(null);
+  const [formMode, setFormMode] = useState(null); // 'new' | lead object | null
+  const [search, setSearch] = useState("");
+  const [fStage, setFStage] = useState("");
+  const [fPriority, setFPriority] = useState("");
+  const [fIndustry, setFIndustry] = useState("");
+  const [fLocation, setFLocation] = useState("");
+  const [fWebsite, setFWebsite] = useState("");
+  const [quick, setQuick] = useState("open"); // open | followup | won | lost | all
+
+  const hasStorage = true;
+
+  /* load */
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      let data = await Store.load();
+      if (active) {
+        setLeads(data);
+        setReady(true);
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  /* persist */
+  const persist = (next) => {
+    setLeads(next);
+    Store.cache(next);
+  };
+
+  const upsert = (lead) => {
+    let saved = lead;
+    if (lead.id) {
+      persist(leads.map((l) => (l.id === lead.id ? lead : l)));
+    } else {
+      saved = { ...lead, id: "l" + Date.now() };
+      persist([saved, ...leads]);
+    }
+    Store.upsert(saved);
+    setFormMode(null);
+  };
+
+  const patch = (id, fields) => {
+    let updated = null;
+    persist(leads.map((l) => {
+      if (l.id === id) { updated = { ...l, ...fields }; return updated; }
+      return l;
+    }));
+    if (updated) Store.upsert(updated);
+  };
+
+  const archive = (id) => {
+    persist(leads.filter((l) => l.id !== id));
+    Store.remove(id);
+    setOpenId(null);
+  };
+
+  const fileRef = useRef(null);
+  const importJSON = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        if (!Array.isArray(parsed)) throw new Error("That file is not a leads backup.");
+        const map = new Map(leads.map((l) => [l.id, l]));
+        let added = 0;
+        parsed.forEach((l) => {
+          if (!l || typeof l !== "object") return;
+          const id = l.id || "l" + Date.now() + Math.random().toString(36).slice(2, 6);
+          map.set(id, { ...l, id });
+          added++;
+        });
+        const next = Array.from(map.values());
+        persist(next);
+        if (typeof Store !== "undefined") Store.upsertMany(next);
+        alert("Imported " + added + " leads.");
+      } catch (err) {
+        alert("Could not import: " + err.message);
+      }
+      e.target.value = "";
+    };
+    reader.readAsText(file);
+  };
+
+  /* derived */
+  const active = useMemo(() => (leads || []).filter((l) => !l.archived), [leads]);
+
+  const stats = useMemo(() => {
+    const total = active.length;
+    const hot = active.filter((l) => l.priority === "hot" && l.stage !== "won" && l.stage !== "lost").length;
+    const mockups = active.filter((l) => l.mockupLink).length;
+    const proposals = active.filter((l) => l.proposalLink || ["proposal_sent", "won"].includes(l.stage)).length;
+    const followups = active.filter((l) => {
+      const f = followUpState(l);
+      return f.key === "overdue" || f.key === "today";
+    }).length;
+    const won = active.filter((l) => l.stage === "won").length;
+    const lost = active.filter((l) => l.stage === "lost").length;
+    const potential = active
+      .filter((l) => !["won", "lost"].includes(l.stage))
+      .reduce((s, l) => s + (Number(l.value) || 0), 0);
+    return { total, hot, mockups, proposals, followups, won, lost, potential };
+  }, [active]);
+
+  const locations = useMemo(
+    () => Array.from(new Set(active.map((l) => l.location).filter(Boolean))).sort(),
+    [active]
+  );
+
+  const filtered = useMemo(() => {
+    return active.filter((l) => {
+      if (quick === "open" && ["won", "lost"].includes(l.stage)) return false;
+      if (quick === "won" && l.stage !== "won") return false;
+      if (quick === "lost" && l.stage !== "lost") return false;
+      if (quick === "followup") {
+        const f = followUpState(l);
+        if (f.key !== "overdue" && f.key !== "today") return false;
+      }
+      if (fStage && l.stage !== fStage) return false;
+      if (fPriority && l.priority !== fPriority) return false;
+      if (fIndustry && l.industry !== fIndustry) return false;
+      if (fLocation && l.location !== fLocation) return false;
+      if (fWebsite && l.websiteStatus !== fWebsite) return false;
+      if (search) {
+        const q = search.toLowerCase();
+        const hay = [l.business, l.contact, l.location, l.industry, l.email, l.notes]
+          .join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }).sort((a, b) => {
+      // overdue / due first, then priority, then value
+      const rank = { overdue: 0, today: 1, soon: 2, later: 3, unset: 4, none: 5 };
+      const fa = rank[followUpState(a).key], fb = rank[followUpState(b).key];
+      if (fa !== fb) return fa - fb;
+      const pr = { hot: 0, warm: 1, cold: 2 };
+      if (pr[a.priority] !== pr[b.priority]) return pr[a.priority] - pr[b.priority];
+      return (b.value || 0) - (a.value || 0);
+    });
+  }, [active, quick, fStage, fPriority, fIndustry, fLocation, fWebsite, search]);
+
+  const clearFilters = () => {
+    setFStage(""); setFPriority(""); setFIndustry(""); setFLocation(""); setFWebsite(""); setSearch("");
+  };
+  const anyFilter = fStage || fPriority || fIndustry || fLocation || fWebsite || search;
+
+  const openLead = openId ? active.find((l) => l.id === openId) : null;
+
+  const quickTabs = [
+    { id: "open", label: "Open", count: active.filter((l) => !["won", "lost"].includes(l.stage)).length },
+    { id: "followup", label: "Needs follow-up", count: stats.followups },
+    { id: "won", label: "Won", count: stats.won },
+    { id: "lost", label: "Lost", count: stats.lost },
+    { id: "all", label: "Everything", count: active.length },
+  ];
+
+  if (!ready) {
+    return (
+      <div className="tse-app">
+        <style>{CSS}</style>
+        <div className="tse-shell" style={{ paddingTop: 80, textAlign: "center", color: "var(--ink-soft)" }}>
+          Loading your leads…
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="tse-app">
+      <style>{CSS}</style>
+      <div className="tse-shell">
+        {/* header */}
+        <div className="tse-top">
+          <div>
+            <div className="tse-brand-eyebrow">The Service Edit · Lead Studio</div>
+            <div className="tse-brand-title tse-serif">Pipeline</div>
+            <div className="tse-brand-sub">
+              Every website lead, mockup and proposal in one calm view. Built for the way you sell.
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            {onSignOut && (
+              <button className="tse-clear" style={{ textDecoration: "none" }} onClick={onSignOut}>
+                Sign out
+              </button>
+            )}
+            <button className="tse-add-btn" onClick={() => setFormMode("new")}>
+              <span style={{ fontSize: 18, lineHeight: 1 }}>+</span> New lead
+            </button>
+          </div>
+        </div>
+
+        {/* stats */}
+        <div className="tse-stats">
+          <Stat label="Total leads" value={stats.total} foot="In your pipeline" />
+          <Stat label="Hot leads" value={stats.hot} foot="Open and high priority" dotClass="dot-hot" />
+          <Stat label="Mockups created" value={stats.mockups} foot="Live mockup links" />
+          <Stat label="Proposals sent" value={stats.proposals} foot="Out the door" />
+          <Stat label="Follow-ups due" value={stats.followups} foot="Today or overdue" dotClass={stats.followups ? "dot-warm" : null} />
+          <Stat label="Won clients" value={stats.won} foot="Closed and signed" dotClass="dot-cold" />
+          <Stat label="Lost leads" value={stats.lost} foot="Not this time" />
+          <Stat label="Potential revenue" value={money(stats.potential)} foot="Open pipeline value" accent />
+        </div>
+
+        {/* quick tabs */}
+        <div className="tse-chips">
+          {quickTabs.map((t) => (
+            <button
+              key={t.id}
+              className={"tse-chip" + (quick === t.id ? " on" : "")}
+              onClick={() => setQuick(t.id)}
+            >
+              {t.label}<span className="ct">{t.count}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* data / backup bar */}
+        <div className="tse-databar">
+          <span className="tse-databar-label">
+            Showing {filtered.length} of {active.length}
+          </span>
+          <div className="tse-databar-actions">
+            <button className="tse-mini" onClick={() => exportCSV(active)} disabled={!active.length}>
+              ↓ Export CSV
+            </button>
+            <button className="tse-mini" onClick={() => exportJSON(active)} disabled={!active.length}>
+              ↓ Backup JSON
+            </button>
+            <button className="tse-mini" onClick={() => fileRef.current && fileRef.current.click()}>
+              ↑ Import JSON
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              style={{ display: "none" }}
+              onChange={importJSON}
+            />
+          </div>
+        </div>
+
+        {/* toolbar / filters */}
+        <div className="tse-toolbar">
+          <div className="tse-search">
+            <span style={{ color: "var(--ink-faint)", fontSize: 15 }}>⌕</span>
+            <input
+              placeholder="Search business, contact, suburb…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <div className="tse-select">
+            <select value={fStage} onChange={(e) => setFStage(e.target.value)}>
+              <option value="">All stages</option>
+              {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </select>
+          </div>
+          <div className="tse-select">
+            <select value={fPriority} onChange={(e) => setFPriority(e.target.value)}>
+              <option value="">All priorities</option>
+              {PRIORITIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </select>
+          </div>
+          <div className="tse-select">
+            <select value={fIndustry} onChange={(e) => setFIndustry(e.target.value)}>
+              <option value="">All industries</option>
+              {INDUSTRIES.map((i) => <option key={i} value={i}>{i}</option>)}
+            </select>
+          </div>
+          <div className="tse-select">
+            <select value={fLocation} onChange={(e) => setFLocation(e.target.value)}>
+              <option value="">All locations</option>
+              {locations.map((l) => <option key={l} value={l}>{l}</option>)}
+            </select>
+          </div>
+          <div className="tse-select">
+            <select value={fWebsite} onChange={(e) => setFWebsite(e.target.value)}>
+              <option value="">Any website status</option>
+              {WEBSITE_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </select>
+          </div>
+          {anyFilter && <button className="tse-clear" onClick={clearFilters}>Clear</button>}
+        </div>
+
+        {/* table */}
+        <div className="tse-table-wrap">
+          <div className="tse-thead">
+            <div>Business</div>
+            <div>Industry / Location</div>
+            <div>Priority</div>
+            <div>Stage</div>
+            <div>Follow-up</div>
+            <div>Value</div>
+            <div>Links</div>
+          </div>
+
+          {filtered.length === 0 ? (
+            <div className="tse-empty">
+              <div className="tse-serif">Nothing here yet</div>
+              <div>{anyFilter ? "No leads match these filters." : "Add your first lead to get started."}</div>
+            </div>
+          ) : (
+            filtered.map((l) => (
+              <div key={l.id} className="tse-row" onClick={() => setOpenId(l.id)}>
+                <div className="tse-rc-biz">
+                  <div className="tse-biz">{l.business}</div>
+                  <div className="tse-biz-sub">{l.contact || "No contact yet"} · {WEBSITE_LABEL[l.websiteStatus]}</div>
+                </div>
+                <div>
+                  <span className="tse-mlabel">Industry</span>
+                  <div>
+                    <div className="tse-cell-main">{l.industry}</div>
+                    <div className="tse-cell-sub">{l.location || "—"}</div>
+                  </div>
+                </div>
+                <div>
+                  <span className="tse-mlabel">Priority</span>
+                  <PriorityBadge p={l.priority} />
+                </div>
+                <div>
+                  <span className="tse-mlabel">Stage</span>
+                  <StageSelect value={l.stage} stop onChange={(v) => patch(l.id, { stage: v })} />
+                </div>
+                <div>
+                  <span className="tse-mlabel">Follow-up</span>
+                  <FollowUp lead={l} />
+                </div>
+                <div>
+                  <span className="tse-mlabel">Value</span>
+                  <span className="tse-val">{money(l.value)}</span>
+                </div>
+                <div>
+                  <span className="tse-mlabel">Links</span>
+                  <div className="tse-links">
+                    <LinkBtn href={l.mockupLink} label="Mockup" />
+                    <LinkBtn href={l.proposalLink} label="Proposal" />
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="tse-foot-note">
+          {USE_SUPABASE ? "Synced to your Supabase project across devices." : "Saved in this browser only. Add your Supabase keys to sync across devices."}
+        </div>
+      </div>
+
+      {/* detail */}
+      {openLead && (
+        <DetailPanel
+          lead={openLead}
+          onClose={() => setOpenId(null)}
+          onEdit={() => { setFormMode(openLead); setOpenId(null); }}
+          onStage={(v) => patch(openLead.id, { stage: v })}
+          onWin={() => patch(openLead.id, { stage: "won", outcome: openLead.outcome || "Won" })}
+          onLose={() => patch(openLead.id, { stage: "lost", outcome: openLead.outcome || "Lost" })}
+          onDelete={() => { if (confirm("Archive this lead? It will be removed from your pipeline.")) archive(openLead.id); }}
+        />
+      )}
+
+      {/* form */}
+      {formMode && (
+        <LeadForm
+          initial={formMode === "new" ? null : formMode}
+          onSave={upsert}
+          onClose={() => setFormMode(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+
+function Splash({ text }) {
+  return (
+    <div className="tse-app"><style>{CSS}</style>
+      <div className="tse-shell" style={{ paddingTop: 90, textAlign: "center", color: "var(--ink-soft)" }}>
+        {text}
+      </div>
+    </div>
+  );
+}
+
+function Login() {
+  const [email, setEmail] = useState("");
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const submit = async () => {
+    setBusy(true); setErr("");
+    const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password: pw });
+    if (error) { setErr(error.message); setBusy(false); }
+  };
+  return (
+    <div className="tse-app"><style>{CSS}</style>
+      <div className="tse-shell" style={{ maxWidth: 420 }}>
+        <div style={{ paddingTop: 90 }}>
+          <div className="tse-brand-eyebrow">The Service Edit · Lead Studio</div>
+          <div className="tse-brand-title tse-serif" style={{ marginBottom: 8 }}>Sign in</div>
+          <div className="tse-brand-sub" style={{ marginBottom: 22 }}>
+            Your pipeline is private. Sign in to load your leads.
+          </div>
+          <div className="tse-field" style={{ marginBottom: 14 }}>
+            <label>Email</label>
+            <input value={email} onChange={(e) => setEmail(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submit()} placeholder="you@theserviceedit.com" />
+          </div>
+          <div className="tse-field" style={{ marginBottom: 18 }}>
+            <label>Password</label>
+            <input type="password" value={pw} onChange={(e) => setPw(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && submit()} placeholder="********" />
+          </div>
+          {err && <div style={{ color: "var(--clay)", fontSize: 13, marginBottom: 14 }}>{err}</div>}
+          <button className="tse-act primary" style={{ width: "100%" }} onClick={submit} disabled={busy}>
+            {busy ? "Signing in..." : "Sign in"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  if (!USE_SUPABASE) return <Pipeline />;
+  const [session, setSession] = useState(undefined);
+  useEffect(() => {
+    sb.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: sub } = sb.auth.onAuthStateChange((_e, s) => setSession(s));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+  if (session === undefined) return <Splash text="Connecting to your pipeline..." />;
+  if (!session) return <Login />;
+  return <Pipeline onSignOut={() => sb.auth.signOut()} />;
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<App />);
+</script>
+</body>
+</html>
