@@ -438,6 +438,19 @@ const CSS = `
 .tse-foot-note{text-align:center;color:var(--ink-faint);font-family:var(--mono);font-size:.72rem;
   margin-top:36px;letter-spacing:.04em;}
 .tse-link-hint{font-size:.78rem;color:var(--ink-faint);}
+
+/* admin / prompts */
+.tse-admin-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;padding:34px 0 26px;flex-wrap:wrap;}
+.tse-prompt-card{background:var(--bg-soft);border:1px solid transparent;border-radius:18px;padding:24px;margin-bottom:16px;transition:.18s;}
+.tse-prompt-card:hover{border-color:var(--line);}
+.tse-prompt-top{display:flex;align-items:center;gap:12px;margin-bottom:14px;}
+.tse-prompt-title{background:transparent;border:none;font-weight:600;font-size:1.05rem;letter-spacing:-.02em;outline:none;flex:1;min-width:0;padding:4px 0;color:var(--ink);font-family:var(--f);}
+.tse-prompt-title:focus{border-bottom:1px solid var(--ink);}
+.tse-prompt-body{width:100%;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-height:200px;font-size:.88rem;line-height:1.65;resize:vertical;outline:none;transition:.18s;font-family:var(--f);color:var(--ink);}
+.tse-prompt-body:focus{border-color:var(--ink);}
+.tse-prompt-actions{display:flex;align-items:center;gap:10px;margin-top:12px;}
+.tse-copied{font-family:var(--mono);font-size:.72rem;color:#1f7a4d;opacity:0;transition:.2s;}
+.tse-copied.show{opacity:1;}
 `;
 
 /* ------------------------------------------------------------------ */
@@ -757,6 +770,241 @@ function DetailPanel({ lead, onClose, onEdit, onStage, onWin, onLose, onDelete }
 }
 
 /* ------------------------------------------------------------------ */
+/*  Admin page — saved prompts                                         */
+/* ------------------------------------------------------------------ */
+
+const PROMPT_KEY = "tse_prompts_v1";
+
+const DEFAULT_PROMPTS = [
+  {
+    id: "audit1",
+    title: "Business Audit Prompt",
+    body: `You are an award-winning brand strategist, UX designer, SEO consultant, conversion rate optimisation expert and web designer.
+I am a website studio targeting Australian trades and service businesses.
+I will provide either:
+
+* An Instagram profile
+* A Facebook page
+* A business name
+* Or a website URL
+
+Your job is to perform a complete business audit before I build them a website.
+I do NOT want a generic summary.
+Think like I am about to pitch this business a complete website redesign and need to know everything possible.
+
+Research and analyse:
+
+1. Business Overview
+* What services do they provide?
+* What is their unique selling proposition?
+* Where are they located?
+* What areas do they service?
+* How long have they been operating?
+* Are they premium, budget or mid-market?
+
+2. Branding
+* Brand personality
+* Tone of voice
+* Colours
+* Typography style
+* Photography style
+* Overall aesthetic
+* What makes their brand memorable?
+
+3. Social Media Audit
+* Strengths
+* Weaknesses
+* Content pillars
+* Engagement quality
+* What performs well?
+* What opportunities exist?
+
+4. Website Audit (if they have one)
+Analyse:
+* Design
+* UX
+* Mobile experience
+* Speed
+* Copywriting
+* CTA placement
+* SEO
+* Trust signals
+* Forms
+* Navigation
+* Visual hierarchy
+* Conversion optimisation
+Then provide a brutal assessment of what should change.
+
+5. Google Presence
+Analyse:
+* Reviews
+* Average rating
+* Reputation
+* Common customer feedback
+* Strengths customers mention repeatedly
+* Weaknesses customers mention repeatedly
+
+6. Competitor Analysis
+Identify 5 direct competitors.
+For each competitor:
+* Website quality
+* Branding quality
+* Positioning
+* What they do better
+* What they do worse
+Then explain how my prospect could become the market leader online.
+
+7. SEO Research
+Identify:
+* Primary keywords
+* Secondary keywords
+* Local SEO opportunities
+* Location pages required
+* Blog opportunities
+* Frequently searched customer questions
+
+8. Ideal Website Structure
+Recommend:
+* Navigation
+* Homepage sections
+* Service pages
+* Location pages
+* About page
+* Gallery
+* FAQs
+* Contact page
+Explain WHY each section should exist.
+
+9. Visual Direction
+Recommend:
+* Overall design style
+* Layout inspiration
+* White space usage
+* Typography
+* Animations
+* Photography direction
+* Colour palette
+* Luxury references
+* Australian brands with similar aesthetic
+Describe exactly how the website should feel emotionally.
+
+10. Conversion Strategy
+Explain how to maximise:
+* Phone calls
+* Quote requests
+* Contact form submissions
+* Trust
+* Premium positioning
+
+11. Sales Opportunity
+Finally, answer these questions:
+* Does this business genuinely need a new website?
+* How much more professional could they look?
+* Would a better website likely generate more leads?
+* What are the biggest missed opportunities?
+* If you were pitching them, what would your angle be?
+* What would make them say yes?
+
+I want this analysis to be brutally honest, commercially focused and detailed enough that I can immediately begin designing a premium website that outperforms every competitor in their local market.
+Think like a creative director, business consultant, SEO strategist and agency owner simultaneously.
+Do not be polite.
+Be strategic.`,
+  },
+];
+
+function loadPrompts() {
+  try {
+    const raw = localStorage.getItem(PROMPT_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return null;
+}
+
+function savePrompts(list) {
+  try { localStorage.setItem(PROMPT_KEY, JSON.stringify(list)); } catch (e) {}
+}
+
+function AdminPage({ onBack }) {
+  const [prompts, setPrompts] = useState(() => loadPrompts() || DEFAULT_PROMPTS);
+  const [copiedId, setCopiedId] = useState(null);
+
+  const update = (next) => { setPrompts(next); savePrompts(next); };
+
+  const patchPrompt = (id, fields) => {
+    update(prompts.map((p) => (p.id === id ? { ...p, ...fields } : p)));
+  };
+
+  const addPrompt = () => {
+    const p = { id: "p" + Date.now(), title: "New prompt", body: "" };
+    update([...prompts, p]);
+  };
+
+  const deletePrompt = (id) => {
+    if (prompts.length <= 1) return alert("Keep at least one prompt.");
+    if (confirm("Delete this prompt?")) update(prompts.filter((p) => p.id !== id));
+  };
+
+  const copy = (p) => {
+    navigator.clipboard.writeText(p.body).then(() => {
+      setCopiedId(p.id);
+      setTimeout(() => setCopiedId(null), 1800);
+    }).catch(() => alert("Copy failed. Try selecting manually."));
+  };
+
+  return (
+    <div className="tse-shell">
+      <div className="tse-admin-head">
+        <div>
+          <div className="tse-brand-eyebrow">The Service Edit · Lead Studio</div>
+          <div className="tse-brand-title tse-serif">Admin</div>
+          <div className="tse-brand-sub">Saved prompts and templates. Edit in place, changes save automatically.</div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <button className="tse-mini" onClick={onBack}>← Back to pipeline</button>
+          <button className="tse-add-btn" onClick={addPrompt}>
+            <span style={{ fontSize: 18, lineHeight: 1 }}>+</span> New prompt
+          </button>
+        </div>
+      </div>
+
+      <div className="tse-databar">
+        <span className="tse-databar-label">{prompts.length} prompt{prompts.length !== 1 ? "s" : ""} saved</span>
+      </div>
+
+      {prompts.map((p) => (
+        <div key={p.id} className="tse-prompt-card">
+          <div className="tse-prompt-top">
+            <input
+              className="tse-prompt-title"
+              value={p.title}
+              onChange={(e) => patchPrompt(p.id, { title: e.target.value })}
+              placeholder="Untitled prompt"
+            />
+          </div>
+          <textarea
+            className="tse-prompt-body"
+            value={p.body}
+            onChange={(e) => patchPrompt(p.id, { body: e.target.value })}
+            spellCheck={false}
+          />
+          <div className="tse-prompt-actions">
+            <button className="tse-act primary" onClick={() => copy(p)}>Copy prompt</button>
+            <span className={"tse-copied" + (copiedId === p.id ? " show" : "")}>Copied</span>
+            <span style={{ flex: 1 }} />
+            <button className="tse-act del" onClick={() => deletePrompt(p.id)}>Delete</button>
+          </div>
+        </div>
+      ))}
+
+      <div className="tse-foot-note">
+        Prompts are saved in this browser. They are not synced to Supabase.
+      </div>
+    </div>
+  );
+}
+
+
+/* ------------------------------------------------------------------ */
 /*  Main app                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -772,6 +1020,7 @@ function Pipeline({ onSignOut }) {
   const [fLocation, setFLocation] = useState("");
   const [fWebsite, setFWebsite] = useState("");
   const [quick, setQuick] = useState("open"); // open | followup | won | lost | all
+  const [view, setView] = useState("pipeline"); // pipeline | admin
 
   const hasStorage = true;
 
@@ -936,6 +1185,10 @@ function Pipeline({ onSignOut }) {
   return (
     <div className="tse-app">
       <style>{CSS}</style>
+
+      {view === "admin" ? (
+        <AdminPage onBack={() => setView("pipeline")} />
+      ) : (
       <div className="tse-shell">
         {/* header */}
         <div className="tse-top">
@@ -952,6 +1205,7 @@ function Pipeline({ onSignOut }) {
                 Sign out
               </button>
             )}
+            <button className="tse-mini" onClick={() => setView("admin")}>Admin</button>
             <button className="tse-add-btn" onClick={() => setFormMode("new")}>
               <span style={{ fontSize: 18, lineHeight: 1 }}>+</span> New lead
             </button>
@@ -1114,6 +1368,7 @@ function Pipeline({ onSignOut }) {
           {USE_SUPABASE ? "Synced to your Supabase project across devices." : "Saved in this browser only. Add your Supabase keys to sync across devices."}
         </div>
       </div>
+      )}
 
       {/* detail */}
       {openLead && (
